@@ -1,12 +1,12 @@
 {
-  "name": "alexandrubagu-elixir-architect",
+  "name": "elixir-architect",
   "owner": {
     "name": "Alexandru Bagu",
     "email": "alexandrubagu87@gmail.com"
   },
   "plugins": [
     {
-      "name": "elixir-modular-monolith-architect",
+      "name": "elixir-architect",
       "source": "./",
       "description": "Staff/Principal-level architecture guidance for Elixir/Phoenix modular monoliths: DDD bounded contexts mapped onto independent Umbrella apps, communicating via public APIs or Oban events.",
       "version": "0.1.0"

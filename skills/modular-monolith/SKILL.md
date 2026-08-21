@@ -16,6 +16,7 @@ One bounded context = one primary umbrella app (`orders`), optionally plus a thi
 - A context's Ecto schemas, migrations, and `Repo` access are private to that app. No other app imports `Orders.Schemas.*`, builds an `Ecto.Query` against a table `orders` owns, or calls `Repo.get/2` on one of its schemas.
 - Every table has exactly one owning app. If a feature seems to need two contexts to both write to the same table, that's a sign either the table should be split, one context should own it and expose a function for the other to call, or the boundary itself is drawn wrong — resolve with `ddd` before writing code.
 - A context exposes exactly one small public API module (the classic Phoenix "context module" — `Orders`, `Billing`), whose public functions are the *entire* cross-app surface. Everything else in the app (`Orders.Schemas`, `Orders.Internal`, query modules, workers not meant for outside use) is implementation detail and off-limits to other apps.
+- Every module in a context lives under that context's own namespace (`Orders.*`, never a bare `LineItem` or another context's prefix) — this is the "Namespace Trespassing" anti-pattern from `elixir`, and here it's also how you can tell at a glance which app owns a piece of code.
 
 ## What's allowed to be shared
 

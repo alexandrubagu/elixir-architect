@@ -1,4 +1,4 @@
-# elixir-modular-monolith-architect
+# elixir-architect
 
 A Claude Code plugin that turns Claude into a Staff/Principal-level Elixir/Phoenix architect for production modular monoliths built with Domain-Driven Design.
 
@@ -37,4 +37,9 @@ The agent loads skills on demand based on the task, rather than treating them as
 
 ## Installing
 
-Point Claude Code at this directory as a local plugin (or add it to a marketplace) so `agents/`, `skills/`, and `commands/` are picked up automatically.
+```
+/plugin marketplace add alexandrubagu/claude-elixir-architect
+/plugin install elixir-architect@elixir-architect
+```
+
+Once installed, commands are namespaced by plugin name: `/elixir-architect:create-context`, `/elixir-architect:design-context`, `/elixir-architect:review-architecture`. The agent is invoked as `elixir-architect:architecture-engineer`, or Claude auto-delegates to it based on its description.

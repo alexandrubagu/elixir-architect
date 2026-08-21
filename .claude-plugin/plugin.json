@@ -1,5 +1,5 @@
 {
-  "name": "elixir-modular-monolith-architect",
+  "name": "elixir-architect",
   "description": "Staff/Principal-level architecture guidance for designing and implementing production-grade Elixir/Phoenix modular monoliths: DDD bounded contexts mapped onto independent Umbrella apps, communicating through explicit public APIs or Oban-based async events.",
   "version": "0.1.0",
   "author": {
