@@ -22,7 +22,7 @@ One bounded context = one primary umbrella app (`orders`), optionally plus a thi
 
 ## What's allowed to be shared
 
-- A purely infrastructural app with no domain logic — e.g. one that owns the `Ecto.Repo` connection and the Oban jobs-table migration (mirrors the `persistence` app in github.com/alexandrubagu/oban_test_umbrella/tree/main/apps/persistence). Every context app may depend on it. A single shared Postgres instance is fine at first, but as contexts grow, one context's query/connection-pool load can start starving the others — mitigate with per-context schema ownership (already required) and, if pressure appears, a separate `Ecto.Repo`/pool per heavy context against the same physical database, before reaching for a fully separate database.
+- A purely infrastructural app with no domain logic — e.g. one that owns the `Ecto.Repo` connection and the Oban jobs-table migration (mirrors the `persistence` app in github.com/alexandrubagu/oban_test_umbrella/tree/main/apps/persistence). Every context app may depend on it. A single shared Postgres instance is fine at first, but as contexts grow, one context's query/connection-pool load can start starving the others — mitigate with per-context schema ownership (already required) and, if pressure appears, a separate `Ecto.Repo`/pool per heavy context against the same physical database, before reaching for a fully separate database. For isolation that doesn't rely on everyone remembering the Elixir-level rule, a separate Postgres schema (namespace) per context — or a read-only view exposing only what another context is allowed to see — closes the gap an ad hoc raw-SQL escape hatch would otherwise leave open.
 - A tiny, genuinely universal value-object library (`Money`, `EmailAddress`) with zero business rules and zero context-specific branching. The moment it grows an `if context == :billing` or accumulates validation that's really one context's business rule, it's stopped being a value-object library and become a smuggled shared kernel — split it back out.
 - Nothing else. If you find yourself wanting a `common` or `shared` app for "logic used by two contexts," that's almost always duplicated domain logic wearing a disguise — see `ddd`'s Shared Kernel entry and treat it as a smell requiring explicit justification, not a default.
 
@@ -33,6 +33,8 @@ One bounded context = one primary umbrella app (`orders`), optionally plus a thi
 - Infra apps (persistence, telemetry, shared value objects) sit at the bottom of the graph and depend on nothing context-specific; context apps depend downward on infra, never sideways-and-back on each other.
 
 ## Mechanically checking a dependency is legitimate
+
+Without enforcement, boundaries erode into a de facto "big ball of mud" one convenient shortcut at a time — treat anything these catch as build-breaking, not a suggestion for later:
 
 - `mix xref graph --format cycles` (root or per-app) — any cycle involving two context apps is a hard fail.
 - `mix xref graph --sink billing` / `--source billing` — inspect exactly who billing depends on and who depends on billing; compare against the intended graph.
@@ -46,9 +48,10 @@ Default to the modular monolith described here — not because microservices are
 Reconsider a context's placement — actually extract it into a separate service, via the escape hatch in `umbrella-architecture` — when several of these are true at once, not just one:
 - it has a genuinely distinct scaling profile or tech-stack need from the rest of the app (not just "it's popular")
 - a dedicated team owns it exclusively and wants an independent release cadence, backed by real investment in the DevOps/observability maturity that requires
-- its **change coupling** with the rest of the app is already low: check how often its commits land together with another context's — a context that consistently changes independently is a real extraction candidate; a context that never changes without also touching two or three others means the *boundary*, not the deployment unit, is wrong, and extracting it would just turn an in-process coupling problem into a network one
+- its **change coupling** with the rest of the app is already low: check how often its commits land together with another context's. As a rule of thumb, a context whose commits land together with another's more than half the time isn't an extraction candidate — it's a sign the *boundary*, not the deployment unit, is wrong, and extracting it would just turn an in-process coupling problem into a network one
+- it doesn't need strong transactional consistency with the rest of the app: an aggregate that must stay atomically correct together with another context's data (see `ddd`) can't be split across a network call without replacing that one `Ecto.Multi` transaction with a saga, idempotent messaging, and reconciliation jobs to catch drift — that's a permanent operational cost, not a one-time migration step
 
-Don't extract preemptively "for scale" — the umbrella already gives every context its own supervision tree, its own Oban queues, and enforced boundaries; extraction is warranted by organizational/operational need, not code volume.
+Don't extract preemptively "for scale" — the umbrella already gives every context its own supervision tree, its own Oban queues, and enforced boundaries; extraction is warranted by organizational/operational need, not code volume. The same change-coupling signal runs in reverse after extraction too: if two already-separate services keep changing together, that's over-splitting — merge them back rather than paying network overhead for a boundary that was never real.
 
 ## Forbidden pattern → fix
 
@@ -61,9 +64,9 @@ Don't extract preemptively "for scale" — the umbrella already gives every cont
 | Reading another app's config to infer its internal state | Call its public API function instead — config isn't a contract |
 | Cross-context reporting/dashboard needs to join two contexts' data | Build a read-model/projection in the consuming context, populated by consuming the owning context's published domain events — never query the other context's tables directly |
 
+A projection is eventually consistent, not live — it lags the source of truth by however long publish → Oban pickup → processing takes (typically milliseconds, but never zero). If a use case can't tolerate any staleness, that's a sign it needs a synchronous public API call, not a projection. Also decide upfront how the projection bootstraps or rebuilds — for a new consumer, a schema change, or drift: either the owning context exposes a synchronous snapshot read for a one-time backfill, or the projection replays retained event history. Don't assume this falls out automatically just from consuming events going forward.
+
 ## References
 
-- Modular monolith paradigm (adoption steps, fitness functions, risks): https://github.com/athola/claude-night-market/blob/master/plugins/archetypes/skills/architecture-paradigm-modular-monolith/SKILL.md
-- Microservices paradigm (when it fits, when it doesn't): https://github.com/athola/claude-night-market/blob/master/plugins/archetypes/skills/architecture-paradigm-microservices/SKILL.md
 - API design principles (public contract discipline): https://github.com/wshobson/agents/blob/main/plugins/backend-development/skills/api-design-principles/SKILL.md
 - CQRS implementation (read-model/projection pattern): https://github.com/wshobson/agents/blob/main/plugins/backend-development/skills/cqrs-implementation/SKILL.md

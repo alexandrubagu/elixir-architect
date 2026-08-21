@@ -37,7 +37,7 @@ One physical Postgres-backed job table, but each context gets its own supervisor
 
 ## Two integration patterns
 
-**1. Direct job handoff.** The producer enqueues a job addressed straight at the consumer's worker module:
+**1. Direct job handoff (orchestration).** The producer enqueues a job addressed straight at the consumer's worker module:
 
 ```elixir
 %{order_id: order.id}
@@ -51,7 +51,7 @@ Only acceptable for a deliberate, tightly-owned pipeline step, and only when:
 
 ⚠️ The reference repo's `app_a` does **not** declare a dependency on `app_b` in its `mix.exs`, yet `AppA.Worker` names `AppB.Worker` directly. It compiles anyway (umbrella apps share one `_build` path — see `umbrella-architecture`), which makes it a textbook example of hidden coupling, not a pattern to copy. Always add the declared dependency even when Elixir doesn't force you to.
 
-**2. Event-style fan-out (preferred default for genuine cross-context integration).** The producing context enqueues a job on its **own** worker/queue whose only job is to publish a domain event — broadcast via `Phoenix.PubSub`, or recorded as a documented "integration event." Each interested context owns its own consumer worker that reacts independently, subscribing without the producer needing compile-time knowledge of who's listening:
+**2. Event-style fan-out — choreography (preferred default for genuine cross-context integration).** The producing context enqueues a job on its **own** worker/queue whose only job is to publish a domain event — broadcast via `Phoenix.PubSub`, or recorded as a documented "integration event." Each interested context owns its own consumer worker that reacts independently, subscribing without the producer needing compile-time knowledge of who's listening:
 
 ```elixir
 # Orders owns this — it doesn't know or care who's listening.
@@ -71,7 +71,7 @@ end
 
 This keeps every dependency arrow pointing at a *published contract*, not at another context's internal module, and lets a third consumer be added later without touching the producer at all.
 
-Default to pattern 2. Reach for pattern 1 only when the relationship really is a tightly-owned pipeline (e.g., a context intentionally orchestrating a fixed sequence of steps it also owns conceptually), and say so explicitly when proposing it.
+Default to pattern 2. Reach for pattern 1 only when the relationship really is a tightly-owned pipeline (e.g., a context intentionally orchestrating a fixed sequence of steps it also owns conceptually), and say so explicitly when proposing it. These are the two standard event-driven topologies — orchestration vs. choreography — and a system is allowed to use both, decided per data flow rather than picking one globally.
 
 ## Job design rules
 
@@ -82,6 +82,11 @@ Default to pattern 2. Reach for pattern 1 only when the relationship really is a
 - Test with `Oban.Testing` (`assert_enqueued/2`, `perform_job/2,3`) against the worker's public contract, not by asserting on internal side effects only.
 - Include a correlation/causation id in job args (e.g. the originating `order_id`, or a generated request id threaded through) so a chain of jobs spanning multiple contexts can be traced end-to-end — without one, debugging a cross-context flow means guessing which jobs belong together.
 - Oban's `discarded` state (a job that exhausted `max_attempts`) is this architecture's dead-letter queue. Monitor it — via `Oban.Telemetry` or Oban Web — and alert on it; a silently-discarded job is a cross-context side effect that quietly never happened.
+
+## Ordering and retention
+
+- Oban doesn't guarantee cross-job ordering within a queue beyond `scheduled_at`/priority — if a consumer genuinely needs events for the same aggregate processed in order, don't assume enqueue order is processing order; route them through a single queue with concurrency limited to 1 for that key, or partition by the aggregate id.
+- Retention isn't automatic: configure `Oban.Plugins.Pruner` deliberately rather than leaving it at its default window. Completed/discarded job rows are your only built-in event history, and once pruned they're gone — if a consumer might ever need to replay further back than your retention window (see `modular-monolith`'s projection bootstrap note), keep a dedicated append-only event log table instead of relying on the jobs table as your history.
 
 ## Keep an event catalog
 
@@ -97,5 +102,4 @@ Maintain one lightweight doc/table listing every cross-context job/event: event 
 
 ## References
 
-- Event-driven architecture paradigm (event ownership, choreography vs. orchestration, event catalog): https://github.com/athola/claude-night-market/blob/master/plugins/archetypes/skills/architecture-paradigm-event-driven/SKILL.md
 - Event store design (correlation/causation ids, small immutable payloads): https://github.com/wshobson/agents/blob/main/plugins/backend-development/skills/event-store-design/SKILL.md

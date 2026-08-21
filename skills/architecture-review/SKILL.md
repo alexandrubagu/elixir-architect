@@ -47,6 +47,3 @@ Structure findings worst-first: **rule violated → concrete failure scenario �
 - **Auto-fixable** (naming, an obviously missing `in_umbrella` dep, a stray `alias`) — fix directly.
 - **Boundary/ownership/direction decisions** — surface to the user as a decision with the tradeoff stated; don't silently rewrite someone's dependency direction or data ownership without confirmation.
 
-## References
-
-- Modular monolith paradigm (architectural fitness functions enforced in CI): https://github.com/athola/claude-night-market/blob/master/plugins/archetypes/skills/architecture-paradigm-modular-monolith/SKILL.md
