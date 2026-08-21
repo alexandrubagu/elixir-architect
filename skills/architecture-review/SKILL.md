@@ -9,7 +9,7 @@ Detection-oriented counterpart to `modular-monolith` (which is prevention/design
 
 ## 1. Circular dependencies
 
-Run `mix xref graph --format cycles` from the umbrella root. Any cycle between two context apps is a hard fail. Per the umbrella docs, apps aren't fully decoupled even without a cycle — but an actual cycle almost always means two contexts should merge, or one direction of the relationship should move to `oban-messaging` instead of a live call.
+Run `mix xref graph --format cycles` from the umbrella root. Any cycle between two context apps is a hard fail. Per the umbrella docs, apps aren't fully decoupled even without a cycle — but an actual cycle almost always means two contexts should merge, or one direction of the relationship should move to `oban-messaging` instead of a live call. Wire this into CI so a cycle fails the build the moment it lands, not whenever someone next remembers to run it by hand.
 
 ## 2. Shared/duplicated domain logic
 
@@ -46,3 +46,7 @@ For every new table, schema, or business rule introduced by the change, confirm 
 Structure findings worst-first: **rule violated → concrete failure scenario → suggested fix**. Distinguish:
 - **Auto-fixable** (naming, an obviously missing `in_umbrella` dep, a stray `alias`) — fix directly.
 - **Boundary/ownership/direction decisions** — surface to the user as a decision with the tradeoff stated; don't silently rewrite someone's dependency direction or data ownership without confirmation.
+
+## References
+
+- Modular monolith paradigm (architectural fitness functions enforced in CI): https://github.com/athola/claude-night-market/blob/master/plugins/archetypes/skills/architecture-paradigm-modular-monolith/SKILL.md

@@ -80,6 +80,12 @@ Default to pattern 2. Reach for pattern 1 only when the relationship really is a
 - Use `unique:` options to prevent duplicate enqueues where the same logical event could be published twice.
 - Separate queues per context (and per concern within a context) so one noisy/slow queue can't starve another context's jobs.
 - Test with `Oban.Testing` (`assert_enqueued/2`, `perform_job/2,3`) against the worker's public contract, not by asserting on internal side effects only.
+- Include a correlation/causation id in job args (e.g. the originating `order_id`, or a generated request id threaded through) so a chain of jobs spanning multiple contexts can be traced end-to-end — without one, debugging a cross-context flow means guessing which jobs belong together.
+- Oban's `discarded` state (a job that exhausted `max_attempts`) is this architecture's dead-letter queue. Monitor it — via `Oban.Telemetry` or Oban Web — and alert on it; a silently-discarded job is a cross-context side effect that quietly never happened.
+
+## Keep an event catalog
+
+Maintain one lightweight doc/table listing every cross-context job/event: event name, owning context, payload shape, known consumers. This is what would have caught the reference repo's `AppA.Worker` → `AppB.Worker` hidden dependency before it shipped — a new consumer reaching for another context's worker without a listed contract is a review-time red flag, not an archaeology project.
 
 ## Anti-patterns to flag
 
@@ -88,3 +94,8 @@ Default to pattern 2. Reach for pattern 1 only when the relationship really is a
 - One shared Oban instance/queue for every context (couples their throughput and failure domains together).
 - Using Oban for something that's actually a synchronous read the caller needs an immediate answer to — that belongs behind a public API call, not a job.
 - Swallowing errors in `perform/1` (returning `:ok` regardless) instead of returning `{:error, reason}` and letting Oban's retry/backoff handle it.
+
+## References
+
+- Event-driven architecture paradigm (event ownership, choreography vs. orchestration, event catalog): https://github.com/athola/claude-night-market/blob/master/plugins/archetypes/skills/architecture-paradigm-event-driven/SKILL.md
+- Event store design (correlation/causation ids, small immutable payloads): https://github.com/wshobson/agents/blob/main/plugins/backend-development/skills/event-store-design/SKILL.md
