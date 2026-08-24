@@ -1,0 +1,25 @@
+{
+  "name": "elixir-architect",
+  "version": "0.1.0",
+  "description": "Staff/Principal-level architecture guidance for designing and implementing production-grade Elixir/Phoenix modular monoliths: DDD bounded contexts mapped onto independent Umbrella apps, communicating through explicit public APIs or Oban-based async events.",
+  "keywords": [
+    "elixir",
+    "phoenix",
+    "otp",
+    "ddd",
+    "domain-driven-design",
+    "umbrella",
+    "modular-monolith",
+    "oban",
+    "architecture"
+  ],
+  "author": "Alexandru Bagu <alexandrubagu87@gmail.com>",
+  "license": "MIT",
+  "skills": "./skills/",
+  "agents": "./agents/",
+  "commands": "./commands/",
+  "interface": {
+    "displayName": "Elixir Architect",
+    "shortDescription": "Staff-level Elixir/Phoenix modular-monolith architect (DDD + Umbrella + Oban)"
+  }
+}

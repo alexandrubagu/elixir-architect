@@ -1,6 +1,6 @@
 # elixir-architect
 
-A Claude Code plugin that turns Claude into a Staff/Principal-level Elixir/Phoenix architect for production modular monoliths built with Domain-Driven Design.
+A Claude Code / Kimi Code plugin that turns the agent into a Staff/Principal-level Elixir/Phoenix architect for production modular monoliths built with Domain-Driven Design.
 
 ## Target architecture
 
@@ -32,12 +32,22 @@ The agent loads skills on demand based on the task, rather than treating them as
 
 ## Installing
 
+### Claude Code
+
 ```
 /plugin marketplace add alexandrubagu/claude-elixir-architect
 /plugin install elixir-architect@elixir-architect
 ```
 
 Once installed, commands are namespaced by plugin name: `/elixir-architect:create-context`, `/elixir-architect:design-context`, `/elixir-architect:review-architecture`. The agent is invoked as `elixir-architect:architecture-engineer`, or Claude auto-delegates to it based on its description.
+
+### Kimi Code CLI
+
+```
+/plugins install https://github.com/alexandrubagu/claude-elixir-architect
+```
+
+Then run `/reload` (or start a new session). Commands are namespaced the same way: `/elixir-architect:create-context`, `/elixir-architect:design-context`, `/elixir-architect:review-architecture`. The agent is available as the `architecture-engineer` sub-agent, and the main agent auto-delegates to it based on its description.
 
 ## Example
 
