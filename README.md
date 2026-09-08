@@ -35,7 +35,7 @@ The agent loads skills on demand based on the task, rather than treating them as
 ### Claude Code
 
 ```
-/plugin marketplace add alexandrubagu/claude-elixir-architect
+/plugin marketplace add alexandrubagu/elixir-architect
 /plugin install elixir-architect@elixir-architect
 ```
 
@@ -44,7 +44,7 @@ Once installed, commands are namespaced by plugin name: `/elixir-architect:creat
 ### Kimi Code CLI
 
 ```
-/plugins install https://github.com/alexandrubagu/claude-elixir-architect
+/plugins install https://github.com/alexandrubagu/elixir-architect
 ```
 
 Then run `/reload` (or start a new session). Commands are namespaced the same way: `/elixir-architect:create-context`, `/elixir-architect:design-context`, `/elixir-architect:review-architecture`. The agent is available as the `architecture-engineer` sub-agent, and the main agent auto-delegates to it based on its description.
