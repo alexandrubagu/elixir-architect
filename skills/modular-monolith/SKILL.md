@@ -1,72 +1,237 @@
 ---
 name: modular-monolith
-description: Dependency-boundary rules for mapping DDD bounded contexts onto Umbrella apps — context ownership of domain and persistence, public API modules, allowed/forbidden dependency directions, avoiding cross-context Ecto coupling. Use when deciding which app owns a piece of logic or data, defining or reviewing a context's public API boundary, or checking whether a dependency between two apps is legitimate.
+description: Rules for an Elixir modular monolith where each DDD bounded context is an umbrella app - data ownership, public API design, allowed dependency directions, what may be shared, sync versus async between contexts, cross-context reads and reporting, enforcement in CI, and when to extract a service. Use when deciding which app owns a piece of logic or data, designing or changing a context's public API, checking whether a dependency between two apps is legitimate, needing data from another context, or asked "should this be a microservice?".
 ---
 
-# Modular monolith house rules
+# Modular monolith rules
 
-This is the synthesis skill: `ddd` decides *what the contexts are*, `umbrella-architecture` explains *how umbrella apps work*; this skill is the concrete rulebook for how this project's contexts sit on top of that mechanism.
+`elixir-architect:ddd` decides what the contexts are.
+`elixir-architect:umbrella-architecture` explains how umbrella apps work. This skill is the
+rulebook for how contexts sit on that mechanism and talk to each other.
 
-## Mapping rule
+## The five rules
 
-One bounded context = one primary umbrella app (`orders`), optionally plus a thin, purely-adapter app if the team wants web concerns physically separated from domain logic (`orders_web` holding only the Phoenix endpoint/router/controllers/LiveViews, depending on `orders` for everything else). Don't split web out by default — only when it earns its keep (e.g. the domain app needs to be usable/testable with zero Phoenix in the dependency tree).
+1. **One context, one app.** A bounded context is one umbrella app (`orders`), optionally with
+   a thin adapter app for the web layer (`orders_web` or one shared `shop_web`).
+2. **A context owns its data.** Its schemas, tables, migrations and queries are private. No
+   other app reads or writes them, through Ecto or raw SQL.
+3. **One public door.** Other apps call only the context's public API module (`Orders`) and
+   consume only its published integration events. Everything else is internal.
+4. **Dependencies point one way.** From the app that needs a capability to the app that owns
+   it. Never both ways, never in a cycle.
+5. **Enforced by tooling.** A rule that only lives in review erodes one shortcut at a time.
+
+## How to use this skill
+
+- Placing a feature: answer "who owns the data and the rule?" (Ownership), then "who needs
+  whom?" (Dependency direction), then "sync or async?" for each arrow.
+- Designing a public API: use "Public API design".
+- Needing another context's data: use "Getting data across contexts".
+- Reviewing: hand over to `elixir-architect:architecture-review`.
 
 ## Ownership
 
-- A context's Ecto schemas, migrations, and `Repo` access are private to that app. No other app imports `Orders.Schemas.*`, builds an `Ecto.Query` against a table `orders` owns, or calls `Repo.get/2` on one of its schemas.
-- Every table has exactly one owning app. If a feature seems to need two contexts to both write to the same table, that's a sign either the table should be split, one context should own it and expose a function for the other to call, or the boundary itself is drawn wrong — resolve with `ddd` before writing code.
-- A context exposes exactly one small public API module (the classic Phoenix "context module" — `Orders`, `Billing`), whose public functions are the *entire* cross-app surface. Everything else in the app (`Orders.Schemas`, `Orders.Internal`, query modules, workers not meant for outside use) is implementation detail and off-limits to other apps.
-- Every module in a context lives under that context's own namespace (`Orders.*`, never a bare `LineItem` or another context's prefix) — this is the "Namespace Trespassing" anti-pattern from `elixir`, and here it's also how you can tell at a glance which app owns a piece of code.
-- A context's public API module is a real contract, not a passthrough: its function signatures shouldn't just mirror its Ecto schema's fields — that leaks internal storage shape as a de facto contract and breaks every caller the moment the schema changes.
-- Treat a breaking change to a public API function's signature or return shape like a breaking change to any dependency: keep the old signature working through a migration window rather than reshaping it out from under existing callers.
+- Every table has exactly one owning app. If a feature needs two contexts to write the same
+  table, either one owns it and exposes a function, or the table is two concepts and should be
+  split, or the boundary is wrong. Resolve it with `elixir-architect:ddd` before writing code.
+- Every business rule has exactly one home. The same validation or calculation in two contexts
+  means one of them should be asking the other.
+- Cross-context references are ids. No foreign-key constraint across context tables, no
+  `belongs_to` pointing at another app's schema, no join across the boundary.
+- Every module lives under its context's namespace (`Orders.*`).
 
-## What's allowed to be shared
+Make ownership physical in Postgres so it does not depend on discipline alone:
 
-- A purely infrastructural app with no domain logic — e.g. one that owns the `Ecto.Repo` connection and the Oban jobs-table migration (mirrors the `persistence` app in github.com/alexandrubagu/oban_test_umbrella/tree/main/apps/persistence). Every context app may depend on it. A single shared Postgres instance is fine at first, but as contexts grow, one context's query/connection-pool load can start starving the others — mitigate with per-context schema ownership (already required) and, if pressure appears, a separate `Ecto.Repo`/pool per heavy context against the same physical database, before reaching for a fully separate database. For isolation that doesn't rely on everyone remembering the Elixir-level rule, a separate Postgres schema (namespace) per context — or a read-only view exposing only what another context is allowed to see — closes the gap an ad hoc raw-SQL escape hatch would otherwise leave open.
-- A tiny, genuinely universal value-object library (`Money`, `EmailAddress`) with zero business rules and zero context-specific branching. The moment it grows an `if context == :billing` or accumulates validation that's really one context's business rule, it's stopped being a value-object library and become a smuggled shared kernel — split it back out.
-- Nothing else. If you find yourself wanting a `common` or `shared` app for "logic used by two contexts," that's almost always duplicated domain logic wearing a disguise — see `ddd`'s Shared Kernel entry and treat it as a smell requiring explicit justification, not a default.
+```elixir
+# One Postgres schema per context
+defmodule Orders.Schemas.Order do
+  use Ecto.Schema
+  @schema_prefix "orders"
+  schema "orders" do
+    # ...
+  end
+end
+
+# In the migration
+execute "CREATE SCHEMA IF NOT EXISTS orders", "DROP SCHEMA IF EXISTS orders"
+create table(:orders, prefix: "orders") do
+  # ...
+end
+```
+
+For stronger isolation, give each context its own database role with rights on its own schema
+only, and its own `Ecto.Repo` using that role. A cross-context query then fails at the
+database instead of in review.
+
+## Public API design
+
+The public module is a contract. Design it like the API of a library that other teams depend
+on.
+
+```elixir
+defmodule Orders do
+  @moduledoc """
+  Public API of the Orders context. Other apps may call only this module.
+  """
+
+  alias Orders.{Checkout, OrderSummary, Queries}
+
+  @doc "Places an order for the scope's customer."
+  @spec place_order(Scope.t(), map()) ::
+          {:ok, OrderSummary.t()} | {:error, :empty_cart | :credit_limit_exceeded | Ecto.Changeset.t()}
+  def place_order(scope, params), do: Checkout.place(scope, params)
+
+  @doc "Summary of one order, or `{:error, :not_found}` if it is not visible to the scope."
+  @spec fetch_order_summary(Scope.t(), Ecto.UUID.t()) :: {:ok, OrderSummary.t()} | {:error, :not_found}
+  def fetch_order_summary(scope, order_id), do: Queries.fetch_summary(scope, order_id)
+end
+```
+
+- **Return contract types, not schemas.** Return a plain struct or map defined for the purpose
+  (`Orders.OrderSummary`). Returning `%Orders.Schemas.Order{}` exposes every column and
+  association, and callers will depend on all of them.
+- **Take ids and plain data.** Never accept another context's struct.
+- **Authorise inside.** Take the caller's scope (Phoenix 1.8 convention) and enforce access in
+  the context. The web layer and other contexts must not be trusted to have checked.
+  Return `:not_found` rather than `:forbidden` for resources the caller may not know exist.
+- **Name functions in business language.** `place_order/2`, `cancel_order/3`, not
+  `create/1`, `update/2`.
+- **Document errors as part of the contract.** A closed set of error atoms in the `@spec`.
+- **Keep it small.** Each public function is a promise. Add one when a caller needs it, not in
+  advance.
+- **Change it compatibly.** Add functions and optional keys freely. To change a signature or
+  return shape, add the new function, migrate callers, then remove the old one. All callers
+  are in the same repository, so do it in one pull request when you can.
+- **No `Repo`, `Ecto.Query` or changeset leaking out** beyond an `Ecto.Changeset` returned for
+  form errors to the context's own web layer.
+
+## What may be shared
+
+| Shared thing | Allowed | Condition |
+| --- | --- | --- |
+| Infrastructure app (`persistence`: the `Ecto.Repo`, the Oban migration, telemetry setup) | Yes | Contains no business rule and no context-specific branch |
+| Universal value objects (`Money`, `EmailAddress`) | Rarely | Rule-free, stable, and really the same concept everywhere |
+| A `common`, `shared` or `core` app with "logic used by two contexts" | No | It is duplicated domain logic in disguise. Give it an owner |
+| Another context's schema, query or changeset | No | Call its public API |
+
+A shared connection pool couples contexts under load: one context's slow queries can starve
+the others. When that shows up, give the heavy context its own `Ecto.Repo` and pool against the
+same database before considering a separate database.
 
 ## Dependency direction
 
-- Draw the dependency graph before writing code: arrows point from the app that *needs* a capability to the app that *owns* it.
-- No cycles, ever, between context apps. If `orders` needs something from `billing` and `billing` needs something from `orders`, that's not two contexts calling each other — it's a sign the boundary is wrong, or one of the two relationships should become asynchronous (`oban-messaging`) so the "return" direction isn't a live call at all.
-- Infra apps (persistence, telemetry, shared value objects) sit at the bottom of the graph and depend on nothing context-specific; context apps depend downward on infra, never sideways-and-back on each other.
+- Draw the graph before writing code. Arrows go from the app that needs to the app that owns.
+- Infrastructure apps are at the bottom and depend on no context.
+- Web apps are at the top. No context depends on a web app.
+- If A needs B and B needs A, pick one:
+  1. Make one direction asynchronous: B publishes an integration event and A reacts.
+  2. Pass the data in: the caller that knows both fetches from one and hands it to the other.
+  3. Merge them. Two contexts that cannot work without each other are one context.
 
-## Mechanically checking a dependency is legitimate
+## Sync or async
 
-Without enforcement, boundaries erode into a de facto "big ball of mud" one convenient shortcut at a time — treat anything these catch as build-breaking, not a suggestion for later:
+| Situation | Use |
+| --- | --- |
+| The caller needs the answer to continue, and it must be current | Synchronous call to the public API |
+| The caller must fail if the other side refuses (a hard precondition) | Synchronous call |
+| A side effect in another context that the caller does not wait for | Asynchronous, Oban job |
+| Several contexts react independently to the same fact | Asynchronous, integration event |
+| It must survive a crash, a deploy, or a slow external system | Asynchronous, Oban job |
+| Both must commit or neither | They are one aggregate in one context, or you need a saga with compensation. There is no cross-context transaction |
 
-- `mix xref graph --format cycles` (root or per-app) — any cycle involving two context apps is a hard fail.
-- `mix xref graph --sink billing` / `--source billing` — inspect exactly who billing depends on and who depends on billing; compare against the intended graph.
-- Grep for cross-app schema/query references: another app's `Ecto.Query`, `Repo.get`, `Repo.all`, or `alias`/`import` naming a schema module that isn't its own.
-- Optional tooling: the `boundary` hex package can enforce these rules at compile time (explicit allowed-dependencies list per app, compiler errors on violation) if the team wants automated enforcement beyond code review — mention it as an option, don't assume it's installed.
+A synchronous call does not take part in the callee's internal transaction in any way the
+caller may rely on. If two writes in two contexts must both happen, write one and enqueue the
+other in the same database transaction (see `elixir-architect:oban-messaging`).
 
-## Modular monolith vs. microservices
+## Getting data across contexts
 
-Default to the modular monolith described here — not because microservices are wrong, but because most of what they buy you (team-level release autonomy, per-capability scaling) is available here too, without paying for a distributed system (service discovery, network partitions, distributed tracing, per-service on-call) before you actually need it.
+In order of preference:
 
-Reconsider a context's placement — actually extract it into a separate service, via the escape hatch in `umbrella-architecture` — when several of these are true at once, not just one:
-- it has a genuinely distinct scaling profile or tech-stack need from the rest of the app (not just "it's popular")
-- a dedicated team owns it exclusively and wants an independent release cadence, backed by real investment in the DevOps/observability maturity that requires
-- its **change coupling** with the rest of the app is already low: check how often its commits land together with another context's. As a rule of thumb, a context whose commits land together with another's more than half the time isn't an extraction candidate — it's a sign the *boundary*, not the deployment unit, is wrong, and extracting it would just turn an in-process coupling problem into a network one
-- it doesn't need strong transactional consistency with the rest of the app: an aggregate that must stay atomically correct together with another context's data (see `ddd`) can't be split across a network call without replacing that one `Ecto.Multi` transaction with a saga, idempotent messaging, and reconciliation jobs to catch drift — that's a permanent operational cost, not a one-time migration step
+1. **Ask the owner.** Call its public API. Add a batch function
+   (`Orders.list_order_summaries(scope, ids)`) instead of calling in a loop.
+2. **Carry it in the event.** If consumers always need two more fields, put them in the
+   integration event's payload.
+3. **Keep a local read model.** The consuming context stores its own copy of the fields it
+   needs, updated from the owner's integration events. Use this for reporting, search and
+   dashboards that combine contexts.
 
-Don't extract preemptively "for scale" — the umbrella already gives every context its own supervision tree, its own Oban queues, and enforced boundaries; extraction is warranted by organizational/operational need, not code volume. The same change-coupling signal runs in reverse after extraction too: if two already-separate services keep changing together, that's over-splitting — merge them back rather than paying network overhead for a boundary that was never real.
+A read model is eventually consistent. Decide up front how it is first filled and how it is
+rebuilt after a bug: a backfill function on the owner's public API, or a replay of retained
+events. Never use it for an authorisation or money decision that must be current. Ask the
+owner synchronously for those.
 
-## Forbidden pattern → fix
+Never: query the other context's tables, join across schemas, or read through a database view
+that the owner does not publish as a contract.
 
-| Forbidden | Fix instead |
-|---|---|
-| App B calls `Orders.Schemas.LineItem` directly | Add a function to `Orders`'s public module that returns what B actually needs |
-| Two apps both migrate/write the same table | One app owns the table; the other calls its public API, or the write moves to an Oban job the owner processes |
-| A `shared` app with per-context `case` branches | Split the branches back into each owning context; keep `shared` to true value objects only |
-| Bidirectional `in_umbrella` deps between two context apps | Invert one direction, or replace one direction with an async Oban event |
-| Reading another app's config to infer its internal state | Call its public API function instead — config isn't a contract |
-| Cross-context reporting/dashboard needs to join two contexts' data | Build a read-model/projection in the consuming context, populated by consuming the owning context's published domain events — never query the other context's tables directly |
+## Enforcement
 
-A projection is eventually consistent, not live — it lags the source of truth by however long publish → Oban pickup → processing takes (typically milliseconds, but never zero). If a use case can't tolerate any staleness, that's a sign it needs a synchronous public API call, not a projection. Also decide upfront how the projection bootstraps or rebuilds — for a new consumer, a schema change, or drift: either the owning context exposes a synchronous snapshot read for a one-time backfill, or the projection replays retained event history. Don't assume this falls out automatically just from consuming events going forward.
+From cheapest to strongest. Use at least the first three.
+
+1. **Declared dependencies only.** `mix compile --warnings-as-errors`, and each context's
+   tests run from its own directory (`cd apps/orders && mix test`), so a call into an
+   undeclared app fails the build.
+2. **No cycles inside an app.** `mix xref graph --format cycles --label compile-connected`
+   in each app. Mix already rejects cycles between apps.
+3. **Boundary script.** `elixir-architect:architecture-review` ships a script that flags
+   bidirectional dependencies, calls into another context's internals, and references to
+   undeclared apps.
+4. **Compile-time boundaries.** The `boundary` library checks calls against declared `deps`
+   and `exports` and emits compiler warnings. It works per Mix project; verify its behaviour in
+   your umbrella before relying on it, and say so when proposing it.
+5. **Database roles.** One Postgres schema and role per context, as above.
+6. **Contract tests.** The owning context tests its public functions and integration-event
+   payloads against the documented shapes, so a breaking change fails in the owner's suite.
+
+## Forbidden pattern and fix
+
+| Forbidden | Fix |
+| --- | --- |
+| `Billing` aliases `Orders.Schemas.Order` or calls `Orders.Queries` | Add what Billing needs to `Orders`' public module |
+| Two apps migrate or write the same table | One owns it, the other calls its API or sends it an event |
+| `belongs_to :order, Orders.Schemas.Order` in another app | Store `order_id` as a plain field |
+| A `shared` app with `case context do` branches | Move each branch to its owning context |
+| Bidirectional `in_umbrella` dependencies | Make one direction asynchronous, or merge |
+| Reading another app's `Application.get_env` | Call its public API |
+| A report joins two contexts' tables | A read model in the reporting context, fed by events |
+| Web layer calls `Repo` or a context's internal module | Call the public API |
+| Public function returns an Ecto schema with associations | Return a contract struct |
+
+## Monolith or service
+
+Default to the modular monolith. It gives independent models, separate supervision trees,
+separate queues and enforced boundaries without the cost of a distributed system.
+
+Extract a context into a service only when several of these are true together:
+
+- It has a different scaling or runtime profile that a separate release of the same umbrella
+  cannot satisfy.
+- A dedicated team owns it and needs an independent release cadence, and the organisation
+  already operates distributed systems well (tracing, on-call, contract versioning).
+- Its change coupling is low: its commits rarely land together with another context's. If
+  they land together more than half the time, the boundary is wrong, and extraction turns an
+  in-process coupling problem into a network one.
+- It needs no transaction with the rest. Anything that must stay atomically consistent with
+  another context cannot be split without a saga, idempotent messaging and reconciliation,
+  which is a permanent operating cost.
+
+Extraction is cheap exactly when the rules above were followed: the public API becomes a
+network API, integration events move to a broker, and nothing else changes. The same signal
+works in reverse: two services that always change together should be merged.
+
+## Example prompts
+
+- "Support agents need to see a customer's order history. Where does that go?"
+- "Billing needs the order total. Can it just query the orders table?"
+- "Design the public API of the Inventory context."
+- "Orders and Billing depend on each other. How do I break the cycle?"
+- "We need a revenue dashboard across Orders, Billing and Shipping."
+- "Should we split Notifications into a microservice?"
 
 ## References
 
-- API design principles (public contract discipline): https://github.com/wshobson/agents/blob/main/plugins/backend-development/skills/api-design-principles/SKILL.md
-- CQRS implementation (read-model/projection pattern): https://github.com/wshobson/agents/blob/main/plugins/backend-development/skills/cqrs-implementation/SKILL.md
+- Phoenix contexts: https://hexdocs.pm/phoenix/contexts.html
+- Phoenix scopes: https://hexdocs.pm/phoenix/scopes.html
+- `mix xref`: https://hexdocs.pm/mix/Mix.Tasks.Xref.html
+- `boundary`: https://hexdocs.pm/boundary/Boundary.html
+- Ecto query prefixes (Postgres schemas): https://hexdocs.pm/ecto/multi-tenancy-with-query-prefixes.html
+- Reference modular monolith in another stack: https://github.com/kgrzybek/modular-monolith-with-ddd

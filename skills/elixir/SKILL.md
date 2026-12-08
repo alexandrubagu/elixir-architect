@@ -1,124 +1,189 @@
 ---
 name: elixir
-description: Idiomatic Elixir/Phoenix/OTP patterns — GenServer/Supervisor/Task/Registry choices, supervision and let-it-crash, Phoenix context/controller/LiveView conventions, Ecto changesets and transactions, ExUnit testing. Use when writing, reviewing, or explaining Elixir/Phoenix/OTP code, choosing an OTP building block, or fixing a style/idiom issue.
+description: Idiomatic Elixir, Phoenix and OTP for production code. Use when writing, reviewing or refactoring Elixir - choosing between a plain module, GenServer, Task, Agent or DynamicSupervisor, designing a supervision tree, writing Phoenix contexts, controllers or LiveViews, Ecto changesets, queries and transactions, ExUnit tests, or fixing naming, formatting and compiler warnings. Triggers on "is this idiomatic?", "should this be a GenServer?", "why does this process keep restarting?", "review this Elixir code".
 ---
 
-# Elixir / Phoenix / OTP idioms
+# Elixir, Phoenix and OTP idioms
 
-This skill is language- and framework-level. It has no opinion about bounded contexts or umbrella structure — pair it with `modular-monolith` or `umbrella-architecture` when the question is about *where* code lives, not *how* to write it.
+Language and framework level guidance. This skill has no opinion on where code lives. For
+placement questions use `elixir-architect:modular-monolith` (which context owns it) or
+`elixir-architect:umbrella-architecture` (how the apps are wired).
+
+Checked against Elixir 1.20, Phoenix 1.8 and Ecto 3.15 (December 2026). Read the project's
+`mix.lock` before relying on a version-specific feature, and look up
+`https://hexdocs.pm/<package>` when unsure rather than guessing an API.
+
+## How to use this skill
+
+1. Writing new code: apply the sections below as you write, then run the "Before you finish"
+   checklist.
+2. Reviewing code: name problems with the vocabulary in
+   [references/anti-patterns.md](references/anti-patterns.md), so findings are specific
+   ("Non-assertive map access in `Orders.total/1`") instead of vague ("not idiomatic").
+3. Deciding whether something needs a process: go straight to "Choosing an OTP building block".
 
 ## Core language idioms
 
-- Prefer pattern matching over conditionals; prefer multiple function heads over `cond`/`case` when the branches are really different inputs.
-- Use the pipe operator (`|>`) for linear data transformations; don't force a pipe when the intermediate value doesn't read naturally left-to-right.
-- Use `with` for a chain of `{:ok, _} | {:error, _}` steps where any failure should short-circuit; give the `else` clause explicit patterns rather than a bare `_ -> ...` catch-all.
-- Represent success/failure as tagged tuples (`{:ok, result}` / `{:error, reason}`), not exceptions. Reserve raising for truly exceptional, unrecoverable conditions and for `!`-suffixed convenience functions whose callers have explicitly opted into crashing.
-- Keep modules small and named after a single responsibility; a context's public module should read like an interface, not a junk drawer.
+- Pattern match in function heads when the clauses handle different shapes of the same thing.
+  Use `case` when one function inspects a result.
+- Pipe (`|>`) linear transformations of one value. Do not force a pipe when the value changes
+  meaning halfway or needs to go in a non-first argument.
+- Use `with` for a chain of `{:ok, _} | {:error, _}` steps. Keep `else` trivial: normalise each
+  step's error in its own function rather than re-matching every failure in one `else`.
+- Return tagged tuples for expected failures. Raise only for bugs and in `!` functions whose
+  caller opted into crashing.
+- Be assertive: `map.key` and `%{key: value} = map` for required data, `map[:key]` only for
+  optional data. Let unexpected shapes crash at the boundary where they enter.
+- Parse external input once at the edge (controller, job args, event payload) into structs or
+  validated maps. Inner code trusts its inputs.
+- Elixir 1.20 infers types for every function and reports dead clauses and impossible calls as
+  compiler warnings. Treat them as errors: `mix compile --warnings-as-errors` in CI.
 
-## Naming conventions
+## Naming
 
-- Predicate functions: `?` suffix for anything returning a boolean (`valid?/1`). `is_` prefix is reserved for guard-safe checks (usable in `when`) and follows Erlang convention — never combine the two (`is_valid?` is wrong; pick one).
-- `!` suffix: raises on failure; always pair with a non-bang sibling returning `{:ok, _}/{:error, _}` (or `:ok`/`nil`) rather than shipping only the raising version.
-- `_foo`: unused binding. A function named `_foo` is never auto-imported — that's not a privacy mechanism, use `defp` for that. `__foo__` is reserved for compile-time/special-form metadata; don't invent your own dunder names.
-- Modules: `CamelCase`, acronyms keep their capitalization (`MyApp.HTTPClient`, not `MyApp.HttpClient`). File path mirrors the module name in `snake_case` (`MyApp.Orders.LineItem` → `lib/my_app/orders/line_item.ex`).
-- Some names carry implied semantics — don't fight them by using them for something else: `size` implies O(1) (stored alongside the data), `length` implies an O(n) traversal; `get` returns a default (usually `nil`) on miss, `fetch` returns `{:ok, value} | :error`, `fetch!` raises on miss; `compare` returns `:lt | :eq | :gt`.
+- `valid?/1` returns a boolean. `is_valid/1` is reserved for guard-safe checks. Never
+  `is_valid?`.
+- `fetch/2` returns `{:ok, value} | :error`, `fetch!/2` raises, `get/3` returns a default.
+  `size` is O(1), `length` is O(n). Do not reuse these names with different semantics.
+- A `!` function has a non-raising sibling.
+- Modules are `CamelCase` with acronyms kept upper-case (`MyApp.HTTPClient`). The file path
+  mirrors the module name in `snake_case`.
+- Every module lives under its application's namespace (`Orders.LineItem`, never `LineItem`).
 
 ## Choosing an OTP building block
 
-Most business logic should be plain functional modules — reaching for a process is a design decision, not a default. Ask "does this need its own identity, mutable state, or concurrency," before introducing one.
+Processes model runtime concerns (state, concurrency, failure isolation), not code organisation.
+Start from a plain module and move down this table only when the row applies.
 
-- **Plain module/function** — default choice for domain logic, validation, calculations. No process needed.
-- **GenServer** — when you need serialized access to mutable state or a long-lived conversation with a client (e.g., a connection, a session, a cache with invalidation logic).
-- **Task** — one-off concurrent work you'll await or fire-and-forget; not for anything with ongoing state.
-- **Agent** — trivial shared state with no custom logic; if you find yourself adding business rules to an Agent's get/update functions, upgrade it to a GenServer.
-- **DynamicSupervisor + Registry** — one process per entity (per user session, per connection, per long-running workflow), started/stopped on demand and looked up by a business key instead of a PID.
-- Avoid "GenServer-itis": wrapping ordinary computations in a GenServer for no concurrency/state reason just adds a bottleneck and a new failure mode.
+| Need | Use |
+| --- | --- |
+| Domain logic, validation, calculation | Plain module and functions |
+| One-off concurrent work, awaited or fire-and-forget | `Task` under a `Task.Supervisor` |
+| Work that must survive a crash or deploy, or needs retries | An Oban job (see `elixir-architect:oban-messaging`) |
+| Serialised access to long-lived state, a connection, a rate limiter | `GenServer` |
+| Trivial shared state with no logic | `Agent`, or `:ets` / `:persistent_term` for read-heavy data |
+| One process per entity, started on demand | `DynamicSupervisor` + `Registry` |
+| Back-pressured data pipeline | `GenStage` / `Broadway` |
 
-## Supervision and let-it-crash
+Rules that prevent most process bugs:
 
-- Supervision trees express ownership: a supervisor should only supervise processes whose lifecycle it's responsible for.
-- Prefer `:one_for_one` unless children are genuinely interdependent (one child's crash makes the others' state meaningless — then `:one_for_all` or `:rest_for_one`).
-- Let processes crash on unexpected state rather than defensively coding around every possible bad input; validate at the boundary (changesets, pattern-matched function heads) and trust invariants inside.
-- Don't catch/rescue broadly to "keep the process alive" — that hides bugs. Catch narrowly, only where a specific, expected failure needs a specific recovery.
+- A GenServer handles one message at a time. Putting pure computation behind
+  `GenServer.call/3` makes it a bottleneck and a single point of failure.
+- Never block `init/1` on slow work. Return quickly and use `handle_continue/2`.
+- Every process is started by a supervisor. No bare `spawn`, `Task.start` or
+  `GenServer.start` in application code.
+- Wrap each process behind one module that owns its client API. Callers never send messages or
+  call `GenServer.call` directly.
+- Send ids and small values between processes, not whole structs or sockets. Messages are
+  copied.
+- Give `GenServer.call` a timeout you have thought about. The default is 5 seconds and the
+  caller crashes when it expires.
 
-## Phoenix conventions
+## Supervision
 
-- Controllers/LiveViews are thin: parse params, call one context function, render/redirect. No business logic in the web layer.
-- Context modules (`MyContext.some_function/n`) hold the business logic and are the only thing the web layer (and other contexts) call.
-- LiveView owns UI state and process lifecycle for a connected client; it should still delegate business logic to context modules, not inline it in `handle_event`.
+- A supervisor supervises only what it owns. Start order is dependency order: Repo, then
+  PubSub, then Oban, then the endpoint last so traffic arrives only when everything is up.
+- `:one_for_one` by default. `:rest_for_one` when later children depend on earlier ones.
+  `:one_for_all` when no child is useful without the others.
+- Let it crash on unexpected state. Catch narrowly, only for an expected failure with a specific
+  recovery. A broad `rescue` hides the bug and keeps corrupt state alive.
+- A crash loop exhausts `max_restarts` and takes the parent down. For anything that talks to an
+  external system, add backoff instead of restarting instantly.
 
-## Ecto idioms
+## Phoenix
 
-- Use changesets for validation and casting at every write boundary, even internal ones — don't trust "it's already validated upstream."
-- Wrap multi-step writes that must be atomic in `Ecto.Multi`, not manual transactions with ad hoc rollback logic.
-- Keep queries close to the schema they belong to (a `MyContext.Queryable` module or query functions colocated with the context), not scattered inline across callers.
-- Preload explicitly; never rely on lazy/implicit association loading in production code paths.
+- Controllers and LiveViews stay thin: parse params, call one context function, render. No
+  `Repo` calls and no business rules in the web layer.
+- Context functions are the only entry point to the domain for the web layer and for other
+  contexts.
+- Phoenix 1.8 generators pass a scope (`%Scope{user: ...}`) as the first argument of context
+  functions. Keep that convention in hand-written functions: every query on tenant or user
+  data filters by the scope. Broken access control comes from the one function that forgot.
+- LiveView: load data in `mount/3` or `handle_params/3`, keep assigns minimal, use streams for
+  large collections, and re-check authorisation in every `handle_event/3`. A client can send
+  any event with any payload, whatever the rendered page shows.
+- Use verified routes (`~p"/orders/#{order}"`), not string-built paths.
 
-## Formatting conventions
+## Ecto
 
-- One-liners use `do:`; the moment a module has more than one multi-line `def`, don't mix in single-line variants for others — pick one style per module.
-- Always parenthesize calls in a pipe chain, including one-arity ones: `string |> String.downcase() |> String.trim()`. Omit `[]` around a trailing keyword-list argument (`f(foo, bar, a: 1)`); never a space before `(`.
-- Directive order inside a module: `@moduledoc` (immediately after `defmodule`) → `@behaviour` → `use`/`import`/`require`/`alias` → other module attributes/`defstruct`/`@type`/callbacks → function definitions. Blank line between each group; alphabetize within a group.
-- `%{a: 1, b: 2}` when every key is an atom; switch to `%{:a => 1, "b" => 2}` the moment one key isn't.
-- Prefer string-concatenation pattern matching (`"prefix" <> rest = value`) over explicit binary/UTF-8 pattern syntax — same result, far more readable.
+- Every write goes through a changeset. `cast/3` lists exactly the fields the caller may set.
+  Fields such as `role`, `owner_id` or `balance` are set with `put_change/3` or `change/2` by
+  code, never cast from params.
+- Back every `unique_constraint/3` and `foreign_key_constraint/3` with a real database
+  constraint. A `validate_*` check alone has a race.
+- Multi-step writes that must be atomic use `Repo.transact/2` with a function returning
+  `{:ok, _} | {:error, _}`, or an `Ecto.Multi` when the named steps help. No side effects
+  (email, HTTP, PubSub) inside the transaction: enqueue an Oban job in the same transaction
+  instead.
+- Preload explicitly. Use `Repo.preload/2` or a `join` plus `preload` and check for N+1 queries
+  in list views.
+- Always pin user input: `where: o.id == ^id`. Never interpolate into `fragment/1` or build SQL
+  strings.
+- Migrations that run against live traffic: add indexes with `concurrently: true` (and
+  `@disable_ddl_transaction true`), add columns as nullable first, and split "add column" from
+  "backfill" from "add constraint" across deploys.
+- Mark sensitive schema fields `redact: true` so they never appear in logs or crash reports.
 
-## Dependency versioning
+## Security defaults
 
-- For real (non-`in_umbrella`) deps in any app's `mix.exs`, default to `"~> x.y"` — allows minor/patch upgrades, blocks breaking majors. Use the more conservative `"~> 0.x.y"` form for pre-1.0 deps, where minor bumps can break.
-- Mark dev/test-only tooling with `only: [:dev, :test]` so it never ships in a release.
+- Never create atoms from external input (`String.to_atom/1`, `Jason.decode(keys: :atoms)`).
+  Use `String.to_existing_atom/1` or an explicit mapping.
+- Never call `:erlang.binary_to_term/1` on untrusted data. If you must, pass `[:safe]`, and
+  prefer JSON.
+- Never `Code.eval_string/1` or `apply/3` with a module or function name taken from input.
+- Secrets come from the environment in `config/runtime.exs`, never from `config/*.exs` files
+  committed to the repository.
+- Derive `Inspect` with `only:` or `except:` on structs that carry credentials or personal data.
+- Compare secrets and tokens with `Plug.Crypto.secure_compare/2`.
+- Templates escape by default. Treat every `raw/1` as a finding until proven safe.
 
-## Named anti-patterns (official Elixir docs)
+## Formatting and dependencies
 
-A concrete, named vocabulary for code review — pair with `architecture-review`. Terse by design; see the source docs for full examples. (A fourth official category, process-related anti-patterns, exists but isn't sourced into this skill.)
-
-**Design-related**
-
-| Name | Problem | Fix |
-|---|---|---|
-| Alternative Return Types | An option flag makes a function's return shape unpredictable | Split into separate functions per shape (`parse/1`, `parse_discard_rest/1`) instead of an option |
-| Boolean Obsession | Multiple overlapping boolean fields/params encode one real state ambiguously | Collapse into a single atom/enum field (e.g. `:role` = `:admin` \| `:editor` \| `:default`) |
-| Exceptions for Control-Flow | `try/rescue` used for an expected failure path | Return `{:ok, _} / {:error, _}` and branch on it; reserve raising for truly exceptional input |
-| Primitive Obsession | Raw strings/ints/floats stand in for a domain concept | Model it as a struct/map with named fields, parsed once at the boundary |
-| Unrelated Multi-Clause Function | Clauses of one function name do genuinely different things | Split into separate, distinctly-named functions |
-| Using Application Configuration for Libraries | Shared code reads global `Application.get_env`, forcing every caller to the same config | Accept config as an explicit function argument instead |
-
-**Code-related**
-
-| Name | Problem | Fix |
-|---|---|---|
-| Comments Overuse | Comments explain what the code already says | Rename functions/variables and use `@doc`/`@moduledoc`; keep comments to non-obvious WHY only |
-| Complex `else` in `with` | One `else` re-handles every failure from every clause, losing which clause failed | Normalize each step's error shape in its own private function so `with`'s `else` stays trivial |
-| Complex Extractions in Clauses | A function head destructures more than it needs to match/guard on | Match only what the head needs; destructure the rest inside the body |
-| Dynamic Atom Creation | Atoms built from external input (`String.to_atom/1` on a param) can exhaust the VM atom table | `String.to_existing_atom/1`, or an explicit string→atom mapping function |
-| Long Parameter List | Many positional params invite mis-ordered calls | Group into a struct/map/keyword list |
-| Namespace Trespassing | A module's name doesn't live under its own app's namespace | Prefix every module with its owning app's namespace — the same rule that keeps bounded contexts from colliding, see `modular-monolith` |
-| Non-assertive Map Access | `map[:key]` on a key that must exist turns a real bug into a silent `nil` | Use `map.key` (raises on miss) for required keys; reserve `[]`/pattern-match-or-default for genuinely optional ones |
-| Non-assertive Pattern Matching | Defensive fallback clauses swallow unexpected shapes instead of crashing | Match the exact expected shape and let anything else crash |
-| Non-assertive Truthiness | `&&`/`\|\|`/`!` used on values already known to be booleans | Use `and`/`or`/`not`, which raise on non-booleans instead of silently coercing |
-| Structs with 32+ Fields | At/above 32 fields a struct silently loses Erlang's struct memory optimization and behaves like a plain map | Nest related fields into sub-structs, or split the struct |
-
-**Meta-programming (macros)**
-
-| Name | Problem | Fix |
-|---|---|---|
-| Compile-time Dependencies | A macro treats its argument as a compile-time dependency even when only used at runtime, forcing needless recompiles | `Macro.expand_literals/2` to push the reference to runtime |
-| Large Code Generation | A macro expands to a large code blob per call site, bloating compile time and artifact size | Move logic into a normal function the generated code calls; keep the `quote` block minimal |
-| Unnecessary Macros | A macro is used where a plain function would do | Write a function instead |
-| `use` Instead of `import` | `use` silently injects code/hooks the reader can't see at the call site | Prefer `import`/`alias`; reserve `use` for when it's genuinely needed, and document what it injects |
-| Untracked Compile-time Dependencies | Dynamically built module names (`Module.concat/2`, atom construction) hide a real dependency from the compiler's recompilation tracking | Reference modules explicitly; if dynamic construction is unavoidable, build the name at compile time via `quote`/`unquote` |
+- `mix format` decides layout. Do not hand-format against it.
+- Module body order: `@moduledoc`, `@behaviour`, `use`, `import`, `require`, `alias`, module
+  attributes, `defstruct`, types, callbacks, public functions, private functions.
+- Depend on `"~> x.y"` for 1.x libraries and `"~> 0.x.y"` for pre-1.0 ones. Mark tooling
+  `only: [:dev, :test]` with `runtime: false`.
+- Prefer a function over a macro, and `import` or `alias` over `use`.
 
 ## Testing
 
-- `async: true` by default for ExUnit tests; drop it only when a test has genuine shared/global state (e.g. `Ecto.Adapters.SQL.Sandbox` in non-concurrent mode, global config).
-- Test through context public functions, not through internal schema manipulation — the tests should survive an internal refactor.
-- Use factories/fixtures for setup, not copy-pasted literal structs, so schema changes have one place to update.
+- `use ExUnit.Case, async: true` by default. Drop `async` only for tests that touch global
+  state (application env, named processes, shared-mode sandbox).
+- Test through the public context API so tests survive internal refactors. Unit-test pure
+  functions directly.
+- Start processes with `start_supervised!/1` so they stop with the test.
+- Replace external systems behind a behaviour with `Mox`. Do not mock modules you own just to
+  check that a call happened.
+- No `Process.sleep/1` to wait for async work. Use `assert_receive`, Oban's `perform_job/3`, or
+  a strongly consistent dispatch.
+
+## Before you finish
+
+```sh
+mix format --check-formatted
+mix compile --warnings-as-errors
+mix test
+```
+
+If the project has them, also run `mix credo --strict`, `mix dialyzer`, `mix sobelow` (Phoenix
+security checks) and `mix deps.audit`.
+
+## Example prompts
+
+- "Should the price cache be a GenServer, an Agent or ETS?"
+- "Review `lib/orders/checkout.ex` for idiom and anti-patterns."
+- "This `with` has a six-clause `else`. Clean it up."
+- "Write the changeset and context function for cancelling an order."
+- "Why does my supervisor shut down after a few crashes?"
 
 ## References
 
-- Elixir style guide: https://github.com/christopheradams/elixir_style_guide
-- Library guidelines: https://elixir.hexdocs.pm/library-guidelines.html
-- Naming conventions: https://elixir.hexdocs.pm/naming-conventions.html
-- Anti-pattern taxonomy: https://elixir.hexdocs.pm/what-anti-patterns.html
-- Design-related anti-patterns: https://elixir.hexdocs.pm/design-anti-patterns.html
-- Code-related anti-patterns: https://elixir.hexdocs.pm/code-anti-patterns.html
-- Macro anti-patterns: https://elixir.hexdocs.pm/macro-anti-patterns.html
+- [references/anti-patterns.md](references/anti-patterns.md): the named anti-pattern catalogue
+  from the official docs (code, design, process, macro) with the fix for each. Load it for any
+  code review.
+- Naming conventions: https://hexdocs.pm/elixir/naming-conventions.html
+- Library guidelines: https://hexdocs.pm/elixir/library-guidelines.html
+- Anti-patterns: https://hexdocs.pm/elixir/what-anti-patterns.html
+- Phoenix scopes: https://hexdocs.pm/phoenix/scopes.html
+- Phoenix security guide: https://hexdocs.pm/phoenix/security.html

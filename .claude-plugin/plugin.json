@@ -1,11 +1,15 @@
 {
   "name": "elixir-architect",
-  "description": "Staff/Principal-level architecture guidance for designing and implementing production-grade Elixir/Phoenix modular monoliths: DDD bounded contexts mapped onto independent Umbrella apps, communicating through explicit public APIs or Oban-based async events.",
-  "version": "0.1.0",
+  "displayName": "Elixir Architect",
+  "version": "0.2.0",
+  "description": "Staff-level architecture guidance for production Elixir/Phoenix modular monoliths: DDD bounded contexts as umbrella apps, public APIs, reliable Oban messaging, and event sourcing with Commanded.",
   "author": {
     "name": "Alexandru Bagu",
-    "email": "alexandrubagu87@gmail.com"
+    "url": "https://github.com/alexandrubagu"
   },
+  "homepage": "https://github.com/alexandrubagu/elixir-architect#readme",
+  "repository": "https://github.com/alexandrubagu/elixir-architect",
+  "license": "MIT",
   "keywords": [
     "elixir",
     "phoenix",
@@ -15,7 +19,9 @@
     "umbrella",
     "modular-monolith",
     "oban",
+    "event-sourcing",
+    "cqrs",
+    "commanded",
     "architecture"
-  ],
-  "license": "MIT"
+  ]
 }

@@ -1,20 +1,27 @@
 ---
-description: Audit the current diff, a path, or the whole umbrella tree for bounded-context boundary and dependency violations.
-argument-hint: [path, PR number, or branch — defaults to the current diff]
-allowed-tools: Agent, Read, Grep, Glob, Bash, Skill
+description: Review the current diff, a path, or the whole umbrella for boundary, dependency, messaging, event-sourcing and data-safety violations.
+argument-hint: [path, branch or PR number - defaults to the current diff]
 ---
 
-Use the Agent tool with `subagent_type: architecture-engineer` to review architecture for: **$ARGUMENTS** (if empty, review the current uncommitted diff; if it looks like a path, review that app/directory; if it looks like a PR number or branch, review that diff).
+Review the architecture of: **$ARGUMENTS**
 
-The subagent should load `architecture-review` and walk its full checklist against the target:
+Scope rules: if nothing was given, review the uncommitted changes plus the commits on this
+branch that are not on the default branch. A path means that app or directory. A branch name
+or PR number means that diff. The words "all" or "everything" mean the whole umbrella.
 
-1. Circular dependencies (`mix xref graph --format cycles`)
-2. Shared/duplicated domain logic across contexts
-3. Direct access to another context's internals (bypassing its public API module)
-4. Cross-context Ecto schema coupling
-5. Inappropriate shared abstractions (business rules leaking into a "common"/"shared" app)
-6. Hidden coupling (compile-time references without a declared `in_umbrella` dependency, config-based coupling)
-7. Incorrect Oban usage (`oban-messaging`'s anti-pattern list)
-8. Unclear ownership of data or business rules
+Delegate to this plugin's `architecture-engineer` agent (`elixir-architect:architecture-engineer`
+in Claude Code). If subagents are not available, do the review yourself.
 
-Report findings worst-first: rule violated, concrete failure scenario, suggested fix. Separate clearly auto-fixable issues from boundary/ownership/direction decisions that need the user's confirmation before changing — do not silently rewrite dependency direction or data ownership.
+Load the `elixir-architect:architecture-review` skill and follow it:
+
+1. Collect evidence first: run its boundary check script and the `mix` commands it lists.
+   Report a command that could not be run instead of skipping it silently.
+2. Walk every check that applies to the scope: dependency direction and cycles, undeclared and
+   hidden coupling, access to internals, data ownership, shared code, Oban and messaging,
+   event sourcing, security and privacy, operability.
+3. Report in the skill's format: verdict, findings worst first with `file:line`, the concrete
+   failure each one causes, and the fix.
+
+Do not change code during the review. After the report, offer to apply the mechanical fixes.
+Changes to data ownership, dependency direction or stored events always need the user's
+decision first.

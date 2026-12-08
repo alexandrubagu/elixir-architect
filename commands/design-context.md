@@ -1,17 +1,38 @@
 ---
-description: Design (without yet implementing) how a feature or change should be placed across bounded contexts — dependency direction, sync-vs-async, and any new context needed.
+description: Design how a feature or change should be placed across bounded contexts - ownership, dependency direction, sync versus async - without writing code.
 argument-hint: <feature or change description>
-allowed-tools: Agent, Read, Grep, Glob, Bash, Skill, TodoWrite
 ---
 
-Use the Agent tool with `subagent_type: architecture-engineer` to design (but not yet implement) the following feature/change: **$ARGUMENTS**
+Design, but do not implement: **$ARGUMENTS**
 
-The subagent should work through its operating procedure only as far as a design, then stop and present it for confirmation before any code is written:
+Delegate to this plugin's `architecture-engineer` agent (`elixir-architect:architecture-engineer`
+in Claude Code). If subagents are not available, do the work yourself and load the skills named
+below (`elixir-architect:<skill>`).
 
-1. Restate the feature/change.
-2. Identify which existing bounded contexts (umbrella apps) it touches, using `ddd` to resolve any ambiguity about ownership or whether a new context is warranted.
-3. Propose the dependency direction between the apps involved (`modular-monolith`), called out explicitly — including a note if the naive design would create a cycle or bidirectional dependency, and what to do instead.
-4. Decide, per direction of communication, synchronous public-API call vs. asynchronous Oban job/event (`oban-messaging`), with a one-line reason for each choice.
-5. List any anti-patterns (circular deps, shared domain logic, cross-context Ecto coupling, hidden coupling, unclear ownership, etc.) the naive version of this feature would risk, and how the proposed design avoids them.
+If no feature was described, ask what to design.
 
-Present this as the **Architecture read** and stop — do not proceed to implementation (`elixir`/`umbrella-architecture` code changes) until the user confirms the design or asks for a revision.
+This is a read-only task. Do not create, edit or delete files.
+
+Produce an **Architecture read** with these parts:
+
+1. **The request**, restated in one or two sentences, with any assumption made explicit.
+2. **Contexts involved**: which existing apps own the data and rules, found by reading the
+   code. Use `ddd` when ownership is unclear or a new context might be needed, and justify a
+   new one in domain terms.
+3. **Dependency direction** between the apps (`modular-monolith`), as a small diagram. Say
+   whether the obvious design would create a cycle and how this design avoids it.
+4. **Each interaction**: synchronous public API call or asynchronous Oban job or integration
+   event (`oban-messaging`), with a one-line reason. For new public functions give the
+   signature and return type. For new events give the name, version and payload.
+5. **Data and consistency**: which transaction each write belongs to, what is eventually
+   consistent, and what happens on retry or partial failure.
+6. **Security and privacy**: where access is authorised, which personal data is touched, and
+   whether any of it would enter job args, events or logs.
+7. **Event sourcing**, only if the feature touches an event-sourced context or the user asks
+   for it (`event-sourcing`): commands, events, aggregate, projections, and whether event
+   sourcing is justified.
+8. **Risks and alternatives**: the anti-patterns the naive version would fall into, and one
+   alternative design with the trade-off.
+9. **Implementation steps**, ordered, small enough to review one by one.
+
+Then stop and ask for confirmation or changes. Do not start implementing.

@@ -1,34 +1,46 @@
 ---
 name: umbrella-architecture
-description: Elixir Umbrella project mechanics — apps/ layout, mix.exs and in_umbrella dependency declarations, shared config/build/deps paths, compilation and recompilation behavior, releases. Use when creating a new umbrella app, wiring a mix.exs dependency between apps, configuring config.exs, or setting up a mix release for the umbrella.
+description: Elixir umbrella project mechanics - apps/ layout, creating a child app, in_umbrella dependencies, the shared config, build, deps and lockfile, compiling and testing one app, and defining releases. Use when creating a new umbrella app, wiring a dependency between apps in mix.exs, placing configuration, running tests for a single app, setting up mix release for an umbrella, or debugging "module is not available" warnings between apps.
 ---
 
-# Elixir Umbrella projects
+# Umbrella projects
 
-Mechanics only — this skill doesn't decide *what* an app should be responsible for (that's `modular-monolith`/`ddd`), only how to wire it correctly once you've decided. Primary reference: https://elixir.hexdocs.pm/1.18.1/dependencies-and-umbrella-projects.html
+Mechanics only. What an app should be responsible for is decided by `elixir-architect:ddd` and
+`elixir-architect:modular-monolith`. This skill wires the decision correctly.
+
+Checked against Elixir 1.20 and Mix (December 2026). The umbrella guide was last published
+with the Elixir 1.18 docs: https://hexdocs.pm/elixir/1.18.4/dependencies-and-umbrella-projects.html
 
 ## Layout
 
-```
-my_umbrella/
+```text
+shop_umbrella/
 ├── apps/
-│   ├── orders/
-│   ├── billing/
-│   └── persistence/
+│   ├── persistence/     # infrastructure: Repo, migrations runner
+│   ├── orders/          # bounded context
+│   ├── billing/         # bounded context
+│   └── shop_web/        # Phoenix endpoint, depends on the contexts
 ├── config/
-│   ├── config.exs
-│   ├── dev.exs
-│   └── test.exs
-└── mix.exs        # apps_path: "apps"
+│   ├── config.exs       # compile-time, all apps
+│   ├── dev.exs / test.exs / prod.exs
+│   └── runtime.exs      # runtime, secrets from the environment
+├── mix.exs              # apps_path: "apps", releases
+└── mix.lock             # one lockfile for every app
 ```
 
-The root `mix.exs` just declares `apps_path: "apps"` — it has no deps of its own beyond umbrella-wide tooling.
+## Creating an app
 
-## Creating a new app
+Run generators from inside `apps/`. Mix detects the umbrella and writes the shared paths for
+you.
 
-From the umbrella root: `mix new apps/orders --sup` (use `--sup` whenever the app needs its own supervision tree, e.g. it will host an Oban instance or GenServers; skip it for a pure library app).
+```sh
+cd apps
+mix new orders --sup        # --sup when the app has its own supervision tree
+mix phx.new.web shop_web    # a Phoenix web app with no Ecto of its own
+mix phx.new.ecto catalog    # an Ecto app with no web layer
+```
 
-Every child app's `mix.exs` points back at the shared umbrella paths:
+Each child `mix.exs` then points at the shared umbrella paths:
 
 ```elixir
 def project do
@@ -46,48 +58,157 @@ def project do
 end
 ```
 
-## Declaring inter-app dependencies
+If these four paths are missing, the app compiles into its own `_build` and resolves its own
+dependencies, and the umbrella silently stops being one project. Check them whenever an app was
+created by hand or moved in from another repository.
+
+## Dependencies between apps
 
 ```elixir
+# apps/billing/mix.exs
 defp deps do
   [
     {:persistence, in_umbrella: true},
-    {:oban, "~> 2.14"}
+    {:orders, in_umbrella: true},
+    {:oban, "~> 2.24"}
   ]
 end
 ```
 
-`in_umbrella: true` makes the sibling app available as a dependency and ensures it's started before the depending app. **Every** compile-time reference from one context app to another (calling its modules, matching on its structs/atoms) must be backed by a declared `in_umbrella: true` dependency — never rely on the fact that umbrella apps share one `_build` directory and will happen to compile without it. See the "hidden coupling" pitfall below.
+- `in_umbrella: true` makes the sibling a dependency and guarantees it is started first.
+- Mix refuses cyclic `in_umbrella` dependencies. A cycle means the two apps are one context, or
+  one direction should be asynchronous.
+- Declare every app you reference. Since Elixir 1.15 Mix prunes the code path to an app's
+  declared dependencies, so a call into an undeclared sibling produces a warning such as
+  `Billing.charge/1 is undefined (module Billing is not available ...)`. Make that fatal in CI
+  with `mix compile --warnings-as-errors`.
+- The compiler cannot see a module name used only as data: an atom or string passed as an Oban
+  `worker:`, a module name in config, a `Module.concat/2`. Those undeclared dependencies
+  compile cleanly and are found only by review (see `elixir-architect:architecture-review`).
+- A third-party dependency must have the same version requirement in every app that lists it.
+  There is one lockfile.
 
-## Config is shared, not per-app
+## Configuration is shared
 
-All apps in an umbrella compile with the *same* `config/config.exs`, `_build`, `deps`, and `mix.lock`. There's no per-app config isolation — you namespace within the one file:
+Every app is compiled and started with the same `config/*.exs`. There is no per-app isolation,
+only namespacing by application name:
 
 ```elixir
 # config/config.exs
+import Config
+
 config :persistence, ecto_repos: [Persistence.Repo]
 
-config :orders, Oban,
-  name: Orders.Oban,
+config :orders, Orders.Oban,
   repo: Persistence.Repo,
-  queues: [default: 10]
+  queues: [orders_default: 10]
 
-config :billing, Oban,
-  name: Billing.Oban,
+config :billing, Billing.Oban,
   repo: Persistence.Repo,
-  queues: [default: 10]
+  queues: [billing_default: 10, billing_events: 5]
+
+import_config "#{config_env()}.exs"
 ```
 
-(This is exactly the pattern used in the reference implementation at github.com/alexandrubagu/oban_test_umbrella/blob/main/config/config.exs, just with two contexts instead of `app_a`/`app_b`.)
+```elixir
+# config/runtime.exs
+import Config
 
-## The pitfall: apps are not fully decoupled
+if config_env() == :prod do
+  config :persistence, Persistence.Repo,
+    url: System.fetch_env!("DATABASE_URL"),
+    pool_size: String.to_integer(System.get_env("POOL_SIZE", "10"))
+end
+```
 
-The official docs are explicit about this: *"All configuration and dependencies are shared across all projects in an umbrella, and it is not per application,"* and *"those applications are not fully decoupled."* In practice this means code in one app can reference another app's modules even **without** a declared `in_umbrella: true` dependency, because everything compiles into the same `_build` path — the reference repo's `AppA.Worker` names `AppB.Worker` directly as an `Oban.Job` `:worker` value even though `app_a`'s `mix.exs` never declares a dependency on `:app_b`. It compiles. It's still a bug: an undeclared, invisible dependency that `mix xref` and a new contributor reading `mix.exs` will never see. Always declare the dependency explicitly, even when Elixir wouldn't force you to. `architecture-review` covers how to detect this after the fact.
+- An app reads only its own keys (`Application.fetch_env!(:orders, ...)`). Reading another
+  app's config is hidden coupling: config is not a contract.
+- Secrets live in `runtime.exs` and come from the environment. Nothing secret in files that are
+  committed.
+- Do not put child-specific config files under `apps/*/config`. Mix reads the root config.
 
-If two apps' configuration or dependency needs genuinely diverge (different library versions, incompatible config), the umbrella has outlived its usefulness *for those two apps* — the docs' own recommendation is to extract one as a separate repo/Hex package rather than fighting the shared config.
+## Working day to day
 
-## Compilation, testing, releases
+```sh
+mix compile                       # all apps, in dependency order
+mix test                          # all apps
+mix do --app orders test          # one app, from the root
+mix do --app orders --app billing test
+cd apps/orders && mix test        # one app, isolated: only its declared deps are loaded
+mix test apps/orders/test/orders/checkout_test.exs:42   # one test, from the root
+```
 
-- `mix compile` / `mix test` from the umbrella root run across every app; `cd apps/orders && mix test` runs just that app in isolation for fast local iteration.
-- Avoid cyclic `in_umbrella` dependencies — Mix will refuse to compile them, and it usually means two apps should be one, or the relationship should be inverted or made asynchronous.
-- `mix release` at the umbrella root assembles one release containing every app's code — the natural fit for a modular monolith's single deployable. You can still choose, per environment/config, which supervisors actually start if you ever need to run a subset of contexts separately (without giving up the shared codebase).
+Running an app's tests from its own directory is the cheapest check that its declared
+dependencies are complete. Do it in CI for every context app.
+
+One Ecto repo and one migrations directory in the infrastructure app keeps migration order
+global. Each context still owns its tables. If contexts need independent migration histories,
+give each its own `priv/repo/migrations` path and list them all in the release migrator.
+
+## Releases
+
+An umbrella has no default release. Define each one in the root `mix.exs` and list the
+applications it starts:
+
+```elixir
+def project do
+  [
+    apps_path: "apps",
+    version: "0.1.0",
+    deps: deps(),
+    releases: [
+      shop: [
+        applications: [
+          shop_web: :permanent,
+          orders: :permanent,
+          billing: :permanent
+        ]
+      ]
+    ]
+  ]
+end
+```
+
+- Dependencies of the listed applications are included automatically.
+- The modular monolith ships as one release. Defining a second release with a subset (for
+  example a `worker` release that runs the contexts but not the endpoint) is how you scale
+  parts differently without splitting the codebase.
+- Run migrations in a release with a small module called through `bin/shop eval`, because Mix
+  is not available there.
+
+## When an umbrella is the wrong tool
+
+Umbrella apps are not fully decoupled: they share configuration, dependencies and a lockfile.
+The Elixir guide's advice is that when two apps need different versions of a dependency, or
+different configuration for the same dependency, the codebase has outgrown the umbrella: move
+the app out of `apps/` into a path dependency, its own repository or a private Hex package.
+
+A single Mix application with compile-time boundaries (the `boundary` library) gives most of
+the same enforcement with less ceremony. Prefer it when the team is small and the contexts do
+not need separate supervision trees or separate releases. This plugin's target architecture is
+the umbrella, so say so explicitly before recommending the alternative.
+
+## Checklist for a new app
+
+- [ ] Created from inside `apps/`, with the four shared paths in `mix.exs`
+- [ ] `--sup` if it starts processes, with its children in `Application.start/2`
+- [ ] Only the `in_umbrella` dependencies it calls, no cycle
+- [ ] Its config keys under its own application name, secrets in `runtime.exs`
+- [ ] `cd apps/<app> && mix test` passes on its own
+- [ ] Added to the `applications` of every release that should run it
+
+## Example prompts
+
+- "Create a `billing` app in this umbrella."
+- "Billing needs to call Orders. What do I add to mix.exs?"
+- "Why do I get 'module Orders is not available' when compiling billing?"
+- "Set up a release that runs the web app and all contexts."
+- "Run only the orders tests."
+
+## References
+
+- Umbrella projects (Elixir 1.18 guide): https://hexdocs.pm/elixir/1.18.4/dependencies-and-umbrella-projects.html
+- `mix new`: https://hexdocs.pm/mix/Mix.Tasks.New.html
+- `mix do --app`: https://hexdocs.pm/mix/Mix.Tasks.Do.html
+- `mix release`, umbrellas section: https://hexdocs.pm/mix/Mix.Tasks.Release.html#module-umbrellas
+- Releases guide: https://hexdocs.pm/elixir/releases.html

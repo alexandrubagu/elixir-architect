@@ -1,15 +1,15 @@
 {
   "name": "elixir-architect",
+  "description": "Architecture skills for Elixir/Phoenix modular monoliths",
   "owner": {
     "name": "Alexandru Bagu",
-    "email": "alexandrubagu87@gmail.com"
+    "url": "https://github.com/alexandrubagu"
   },
   "plugins": [
     {
       "name": "elixir-architect",
       "source": "./",
-      "description": "Staff/Principal-level architecture guidance for Elixir/Phoenix modular monoliths: DDD bounded contexts mapped onto independent Umbrella apps, communicating via public APIs or Oban events.",
-      "version": "0.1.0"
+      "description": "Staff-level architecture guidance for production Elixir/Phoenix modular monoliths: DDD bounded contexts as umbrella apps, public APIs, reliable Oban messaging, and event sourcing with Commanded."
     }
   ]
 }
