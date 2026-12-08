@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 - 2026-12-08
+
+### Removed
+
+- Kimi Code support: `kimi.plugin.json` and the Kimi install and usage notes are gone, along with the
+  "Other agents" install note. The plugin targets Claude Code only.
+
 ## 0.2.0 - 2026-12-08
 
 ### Added
@@ -25,7 +32,7 @@
 - The agent now also checks data safety (authorisation, personal data, idempotency) in its
   architecture read, and reads project documentation before applying the target architecture.
 - Commands no longer pre-approve `Bash`, `Edit` or `Write`. Normal permission prompts apply.
-  The agent no longer pins a tool list, which also makes it load in Kimi Code.
+  The agent no longer pins a tool list.
 
 ### Fixed
 

@@ -1,6 +1,6 @@
 # elixir-architect
 
-A plugin for Claude Code and Kimi Code that makes the agent work like a Staff-level
+A Claude Code plugin that makes the agent work like a Staff-level
 Elixir/Phoenix architect on production modular monoliths: bounded contexts as umbrella apps,
 explicit public APIs, reliable messaging with Oban, and event sourcing with Commanded where it
 is justified.
@@ -75,8 +75,6 @@ and closes with a boundary check.
 
 ## Install
 
-### Claude Code
-
 ```text
 /plugin marketplace add alexandrubagu/elixir-architect
 /plugin install elixir-architect@elixir-architect
@@ -93,24 +91,6 @@ To try it from a local checkout without installing:
 
 ```sh
 claude --plugin-dir /path/to/elixir-architect
-```
-
-### Kimi Code CLI
-
-```text
-/plugins install https://github.com/alexandrubagu/elixir-architect
-/reload
-```
-
-In Kimi Code a plugin skill is invoked explicitly as `/skill:elixir-architect:<skill>`.
-
-### Other agents
-
-The skills are plain `SKILL.md` folders following the Agent Skills format. Agents that support
-it can install them with:
-
-```sh
-npx skills add alexandrubagu/elixir-architect
 ```
 
 ## Use
@@ -163,8 +143,7 @@ More prompts that trigger the right skill:
 
 ### The agent directly
 
-In Claude Code: `@agent-elixir-architect:architecture-engineer`, or ask for "the architecture
-engineer". In Kimi Code it is available as the `architecture-engineer` sub-agent.
+`@agent-elixir-architect:architecture-engineer`, or ask for "the architecture engineer".
 
 ### Boundary checks in CI
 
@@ -213,7 +192,6 @@ relying on a version-specific option.
 ```text
 .claude-plugin/plugin.json        Claude Code plugin manifest
 .claude-plugin/marketplace.json   lets the repository be added as a marketplace
-kimi.plugin.json                  Kimi Code plugin manifest
 agents/architecture-engineer.md
 commands/*.md
 skills/<name>/SKILL.md
